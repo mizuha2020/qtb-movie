@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { EpisodeServer, Movie, MovieEpisode, RoomListItem, RoomVisibility, Account, UserProfile } from '../types';
+import { EpisodeServer, Movie, MovieEpisode, MovieSourceGroup, ApiSource, RoomListItem, RoomVisibility, Account, UserProfile } from '../types';
 import { movieApi, getImageUrl, getTmdbAssets, tmdbFetch } from '../services/movieApi';
 import {
   Play,
@@ -100,7 +100,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 }) => {
   const [fullMovieData, setFullMovieData] = useState<Movie | null>(null);
   const [episodes, setEpisodes] = useState<EpisodeServer[]>([]);
+  const [sourceGroups, setSourceGroups] = useState<MovieSourceGroup[]>([]);
+  const [selectedSourceId, setSelectedSourceId] = useState<ApiSource | null>(null);
   const [selectedServerIndex, setSelectedServerIndex] = useState(0);
+  const [isCheckingExtraSources, setIsCheckingExtraSources] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [relatedMovies, setRelatedMovies] = useState<Movie[]>([]);
@@ -172,6 +175,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setNextEpisode(null);
     setSeasonEpisodes([]);
     setShowSchedule(false);
+    setSourceGroups([]);
+    setSelectedSourceId(null);
+    setSelectedServerIndex(0);
+    setIsCheckingExtraSources(false);
 
     const fetchScheduleForMovie = async (movieData: Movie, localServers?: EpisodeServer[]) => {
       const isSeries = movieData.type === 'series' || movieData.type === 'tvshows' || (movieData as any)?.tmdb?.type === 'tv';
@@ -287,7 +294,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
     const loadDetail = async () => {
       try {
-        const data = await movieApi.getMovieDetail(movie.slug);
+        const data = await movieApi.getMovieDetail(movie.slug, movie.source);
         if (isMounted) {
           // Merge with movie prop to never lose existing backdrop_url, backdrops, logos, etc.
           const mergedMovie: Movie = {
@@ -300,36 +307,71 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             tmdb: data.movie.tmdb || movie.tmdb,
           };
           setFullMovieData(mergedMovie);
-          setEpisodes(data.episodes || []);
+          const initialGroups: MovieSourceGroup[] =
+            data.sources && data.sources.length > 0
+              ? data.sources
+              : data.episodes && data.episodes.length > 0
+              ? [
+                  {
+                    source: (mergedMovie.source || data.episodes[0]?.source || 'kkphim') as ApiSource,
+                    sourceLabel:
+                      mergedMovie.sourceLabel ||
+                      data.episodes[0]?.sourceLabel ||
+                      (mergedMovie.source === 'film4k'
+                        ? 'Film4K'
+                        : mergedMovie.source === 'ophim'
+                        ? 'OPhim'
+                        : mergedMovie.source === 'nguonc'
+                        ? 'NguonC'
+                        : 'KKPhim'),
+                    servers: data.episodes,
+                    movieSlug: mergedMovie.slug,
+                  },
+                ]
+              : [];
+          setSourceGroups(initialGroups);
+          setSelectedSourceId(initialGroups[0]?.source || (mergedMovie.source as ApiSource) || null);
+          setEpisodes(initialGroups[0]?.servers || data.episodes || []);
           setSelectedServerIndex(0);
+          setIsLoading(false);
 
-          const fetches: Promise<any>[] = [];
+          // Background check for additional sources with different slugs (by TMDB ID / title)
+          const loadedSources = initialGroups.map((g) => g.source);
+          setIsCheckingExtraSources(true);
+          movieApi
+            .findCrossSourceMatches(mergedMovie, loadedSources)
+            .then((extraGroups) => {
+              if (!isMounted || !extraGroups || extraGroups.length === 0) return;
+              setSourceGroups((prev) => {
+                const seen = new Set(prev.map((g) => g.source));
+                const added = extraGroups.filter((g) => !seen.has(g.source) && g.servers.length > 0);
+                return added.length > 0 ? [...prev, ...added] : prev;
+              });
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (isMounted) setIsCheckingExtraSources(false);
+            });
 
-          // 1. Fetch related movies by category
+          // Background fetch related movies by category
           if (data.movie.category && data.movie.category.length > 0) {
             const firstCat = data.movie.category[0].slug;
-            fetches.push(
-              movieApi.getByGenre(firstCat, 1, 12).then((relatedRes) => {
-                if (isMounted) {
-                  setRelatedMovies(
-                    (relatedRes.items || []).filter((m) => m.slug !== movie.slug).slice(0, 8)
-                  );
-                }
-              }).catch(() => {})
-            );
+            movieApi.getByGenre(firstCat, 1, 12).then((relatedRes) => {
+              if (isMounted) {
+                setRelatedMovies(
+                  (relatedRes.items || []).filter((m) => m.slug !== movie.slug).slice(0, 8)
+                );
+              }
+            }).catch(() => {});
           }
 
-          // 2. Fetch schedule (lịch chiếu) WHILE loading screen is active
-          fetches.push(
-            fetchScheduleForMovie(data.movie, data.episodes || []).then(({ nextEp, seasonEps }) => {
-              if (isMounted) {
-                setNextEpisode(nextEp);
-                setSeasonEpisodes(seasonEps);
-              }
-            }).catch(() => {})
-          );
-
-          await Promise.allSettled(fetches);
+          // Background fetch schedule (lịch chiếu)
+          fetchScheduleForMovie(data.movie, data.episodes || []).then(({ nextEp, seasonEps }) => {
+            if (isMounted) {
+              setNextEpisode(nextEp);
+              setSeasonEpisodes(seasonEps);
+            }
+          }).catch(() => {});
         }
       } catch (err: any) {
         void 0;
@@ -436,7 +478,26 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         ? isInMyList(currentData.slug)
         : false
       : Boolean(isInMyList);
-  const currentServer = episodes[selectedServerIndex];
+  const activeSourceGroup = useMemo(() => {
+    if (sourceGroups.length === 0) return null;
+    return sourceGroups.find((g) => g.source === selectedSourceId) || sourceGroups[0];
+  }, [sourceGroups, selectedSourceId]);
+
+  const activeServers = useMemo(() => {
+    return activeSourceGroup?.servers || episodes;
+  }, [activeSourceGroup, episodes]);
+
+  const currentServer = activeServers[selectedServerIndex] || activeServers[0];
+
+  const currentDataForPlay = useMemo(() => {
+    if (!currentData) return currentData;
+    return {
+      ...currentData,
+      source: activeSourceGroup?.source || currentData.source,
+      sourceLabel: activeSourceGroup?.sourceLabel || currentData.sourceLabel,
+      episodes: activeServers,
+    };
+  }, [currentData, activeSourceGroup, activeServers]);
 
   // Offline save state (only on native) - đặt sau currentData để tránh TS2448
   const isNativeApp = useMemo(() => {
@@ -663,16 +724,16 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     if (!currentData) return;
     if (serverEpisodes.length > 0 && currentServer) {
       if (onPlayEpisode) {
-        onPlayEpisode(currentData, serverEpisodes[0], currentServer);
+        onPlayEpisode(currentDataForPlay || currentData, serverEpisodes[0], currentServer);
       } else if (onPlayMovie) {
-        onPlayMovie(currentData);
+        onPlayMovie(currentDataForPlay || currentData);
       }
       return;
     }
 
     try {
       setIsLoading(true);
-      const data = await movieApi.getMovieDetail(currentData.slug);
+      const data = await movieApi.getMovieDetail(currentData.slug, currentData.source);
       if (data.episodes && data.episodes.length > 0 && data.episodes[0].server_data.length > 0) {
         setFullMovieData(data.movie);
         setEpisodes(data.episodes);
@@ -1582,29 +1643,102 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Server Selector if multiple servers exist */}
-                  {episodes.length > 1 && (
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                      <span className="text-xs text-slate-400 shrink-0">Chọn Nguồn / Server:</span>
-                      {episodes.map((srv, idx) => (
-                        <button
-                          key={idx}
-                          id={`select-server-tab-${idx}`}
-                          onClick={() => setSelectedServerIndex(idx)}
-                          className={`text-xs px-3.5 py-1.5 rounded-xl font-medium transition-all shrink-0 cursor-pointer flex items-center gap-1.5 ${
-                            selectedServerIndex === idx
-                              ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30 font-bold border border-blue-400'
-                              : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-700'
-                          }`}
-                        >
-                          {srv.sourceLabel && (
-                            <span className="text-[10px] px-1 py-0.2 rounded bg-slate-950/80 text-sky-300 font-extrabold border border-blue-800/60">
-                              {srv.sourceLabel}
-                            </span>
-                          )}
-                          <span>{srv.server_name || `Server ${idx + 1}`}</span>
-                        </button>
-                      ))}
+                  {/* Level 1: Source Selector (always shows even when 1 source exists, lets user switch across available sources) */}
+                  {!isLoading && sourceGroups.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                          Nguồn phim ({sourceGroups.length}):
+                        </span>
+                        {isCheckingExtraSources && (
+                          <span className="text-[11px] text-sky-400/80 flex items-center gap-1">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>Đang kiểm tra thêm nguồn...</span>
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {sourceGroups.map((grp) => {
+                          const isSrcSelected = (activeSourceGroup?.source || selectedSourceId) === grp.source;
+                          const epCount = grp.servers[0]?.server_data?.length || 0;
+                          const countText =
+                            epCount === 1 && grp.servers[0]?.server_data[0]?.slug === 'full'
+                              ? 'Full'
+                              : `${epCount} tập`;
+                          const activeColor =
+                            grp.source === 'film4k'
+                              ? 'bg-violet-600 text-white border-violet-400 shadow-lg shadow-violet-600/30'
+                              : grp.source === 'kkphim'
+                              ? 'bg-emerald-600 text-white border-emerald-400 shadow-lg shadow-emerald-600/30'
+                              : grp.source === 'ophim'
+                              ? 'bg-sky-600 text-white border-sky-400 shadow-lg shadow-sky-600/30'
+                              : 'bg-amber-600 text-white border-amber-400 shadow-lg shadow-amber-600/30';
+                          return (
+                            <button
+                              key={grp.source}
+                              id={`select-source-tab-${grp.source}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedSourceId(grp.source);
+                                setSelectedServerIndex(0);
+                                setEpisodeSearch('');
+                              }}
+                              className={`text-xs px-3.5 py-2 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-2 border ${
+                                isSrcSelected
+                                  ? activeColor
+                                  : 'bg-slate-900/90 text-slate-300 hover:bg-slate-800 border-slate-700'
+                              }`}
+                            >
+                              <span>{grp.sourceLabel}</span>
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
+                                  isSrcSelected ? 'bg-black/25 text-white' : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {countText}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Level 2: Server / Audio / Subtitle Selector for the selected source */}
+                  {!isLoading && activeServers.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Chọn Server / Ngôn ngữ ({activeServers.length}):
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {activeServers.map((srv, idx) => {
+                          const isSrvSelected = selectedServerIndex === idx;
+                          return (
+                            <button
+                              key={`${activeSourceGroup?.source || 'srv'}-${idx}-${srv.server_name}`}
+                              id={`select-server-tab-${idx}`}
+                              type="button"
+                              onClick={() => setSelectedServerIndex(idx)}
+                              className={`text-xs px-3.5 py-1.5 rounded-xl font-medium transition-all cursor-pointer flex items-center gap-1.5 border ${
+                                isSrvSelected
+                                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30 font-bold border-blue-400'
+                                  : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border-slate-700'
+                              }`}
+                            >
+                              <span>{srv.server_name || `Server ${idx + 1}`}</span>
+                              {srv.server_data.length > 1 && (
+                                <span
+                                  className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                                    isSrvSelected ? 'bg-black/20 text-white' : 'bg-slate-800 text-slate-400'
+                                  }`}
+                                >
+                                  {srv.server_data.length} tập
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1725,9 +1859,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           id={`detail-ep-btn-${ep.slug}`}
                           onClick={() => {
                             if (onPlayEpisode) {
-                              onPlayEpisode(currentData, ep, currentServer);
+                              onPlayEpisode(currentDataForPlay || currentData, ep, currentServer);
                             } else if (onPlayMovie) {
-                              onPlayMovie(currentData);
+                              onPlayMovie(currentDataForPlay || currentData);
                             }
                           }}
                           className="group flex flex-col items-center justify-center p-2.5 sm:p-3 bg-slate-900 hover:bg-blue-600 border border-slate-800 hover:border-blue-500 rounded-xl transition-colors duration-200 text-center cursor-pointer shadow-sm hover:shadow-md will-change-transform"
@@ -1936,7 +2070,13 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       }`}
                     >
                       {srv.sourceLabel && (
-                        <span className="text-[10px] px-1 py-0.2 rounded bg-slate-950/80 text-sky-300 font-extrabold border border-blue-800/60">
+                        <span
+                          className={`text-[10px] px-1 py-0.2 rounded font-extrabold border ${
+                            srv.source === 'film4k'
+                              ? 'bg-violet-950/90 text-violet-300 border-violet-700/70'
+                              : 'bg-slate-950/80 text-sky-300 border-blue-800/60'
+                          }`}
+                        >
                           {srv.sourceLabel}
                         </span>
                       )}

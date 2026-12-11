@@ -6,7 +6,7 @@ import React, {
   useMemo,
   memo,
 } from 'react';
-import Hls from 'hls.js';
+import Hls, { FetchLoader } from 'hls.js';
 import {
   Play,
   Pause,
@@ -51,6 +51,7 @@ interface SimplePlayerProps {
 
 import { getMirrorUrls } from '../utils/mirrorUrls';
 import { loadCleanedM3u8Url, revokeBlobUrl } from '../utils/m3u8Cleaner';
+import { createFilm4kFragLoader, isFilm4kStreamUrl } from '../utils/film4kHlsLoader';
 import { getFullApiUrl, verifyBackendUrl } from '../services/apiConfig';
 import { resolveImdbId } from '../utils/introResolve';
 
@@ -73,16 +74,17 @@ function normalizeSegments(data: SegmentsResponse | null | undefined): SegmentsR
 }
 
 // Build ad-clean proxied m3u8 URL (server strips SSAI ad segments)
-function getAdCleanUrl(raw: string): string {
+function getAdCleanUrl(raw: string, directSeg = false): string {
   if (!raw) return raw;
   // keep local blob/file urls as-is
   if (raw.startsWith('blob:') || raw.startsWith('data:') || raw.startsWith('file:')) return raw;
+  const suffix = directSeg ? '&directSeg=1' : '';
   try {
     // btoa works for ASCII urls (opstream) - fallback to encodeURIComponent
     const b64 = btoa(unescape(encodeURIComponent(raw)));
-    return getFullApiUrl(`/api/proxy/m3u8?url=${encodeURIComponent(b64)}`);
+    return getFullApiUrl(`/api/proxy/m3u8?url=${encodeURIComponent(b64)}${suffix}`);
   } catch {
-    return getFullApiUrl(`/api/proxy/m3u8?url=${encodeURIComponent(raw)}`);
+    return getFullApiUrl(`/api/proxy/m3u8?url=${encodeURIComponent(raw)}${suffix}`);
   }
 }
 
@@ -872,14 +874,27 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
     }
 
     const rawCandidates = getMirrorUrls(currentEpisode.link_m3u8);
-    // Direct first (cloud proxy IP blocked -> 502/404), proxied as ad-clean fallback
+    const isFilm4k = isFilm4kStreamUrl(rawCandidates[0] || currentEpisode.link_m3u8);
+    // Direct first (cloud proxy IP blocked -> 502/404), except Film4K where film4k.net/api/hls 403s on browser Origin
     const candidates: string[] = [];
-    rawCandidates.forEach((u) => { if (u && !candidates.includes(u)) candidates.push(u); });
-    rawCandidates.forEach((u) => { if (u) { const p = getAdCleanUrl(u); if (p && !candidates.includes(p)) candidates.push(p); } });
+    if (isFilm4k) {
+      rawCandidates.forEach((u) => {
+        if (u) {
+          const directSegProxy = getAdCleanUrl(u, true);
+          if (directSegProxy && !candidates.includes(directSegProxy)) candidates.push(directSegProxy);
+          const fullProxy = getAdCleanUrl(u, false);
+          if (fullProxy && !candidates.includes(fullProxy)) candidates.push(fullProxy);
+        }
+      });
+    } else {
+      rawCandidates.forEach((u) => { if (u && !candidates.includes(u)) candidates.push(u); });
+      rawCandidates.forEach((u) => { if (u) { const p = getAdCleanUrl(u); if (p && !candidates.includes(p)) candidates.push(p); } });
+    }
     let candidateIndex = 0;
     let blobUrl: string | null = null;
     let extraBlobs: string[] = [];
     let cancelled = false;
+    let initialHoleJumped = false;
 
     const tryNext = (hls: Hls) => {
       candidateIndex++;
@@ -906,37 +921,82 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
       setIsLoading(false);
     };
 
+    const jumpInitialEmptyHoleIfNeeded = () => {
+      if (initialHoleJumped || initialTime > 5) return;
+      try {
+        if (video.buffered.length > 0) {
+          const bufStart = video.buffered.start(0);
+          if (video.currentTime < bufStart - 0.5 && bufStart > 1) {
+            initialHoleJumped = true;
+            video.currentTime = bufStart + 0.05;
+            setIsLoading(false);
+            video.play().catch(() => {});
+          }
+        }
+      } catch {}
+    };
+
     if (Hls.isSupported()) {
+      const useProgressiveFetch = isFilm4k && typeof ReadableStream !== 'undefined';
+      const activeBaseLoader = useProgressiveFetch ? FetchLoader : Hls.DefaultConfig.loader;
       const hls = new Hls({
         enableWorker: true,
         backBufferLength: 30,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
-        maxBufferSize: 30 * 1000 * 1000, // 30MB limit for mobile stability
-        manifestLoadingTimeOut: 10000,
-        levelLoadingTimeOut: 10000,
-        fragLoadingTimeOut: 20000,
+        maxBufferLength: isFilm4k ? 20 : 30,
+        maxMaxBufferLength: isFilm4k ? 40 : 60,
+        maxBufferSize: (isFilm4k ? 150 : 30) * 1000 * 1000, // Film4K 4K segments can reach 30-45 MB each
+        manifestLoadingTimeOut: 12000,
+        levelLoadingTimeOut: 15000,
+        ...(isFilm4k
+          ? {
+              loader: activeBaseLoader as any,
+              progressive: useProgressiveFetch,
+              fragLoadPolicy: {
+                default: {
+                  maxTimeToFirstByteMs: 15000,
+                  maxLoadTimeMs: 120000,
+                  timeoutRetry: {
+                    maxNumRetry: 3,
+                    retryDelayMs: 500,
+                    maxRetryDelayMs: 4000,
+                  },
+                  errorRetry: {
+                    maxNumRetry: 4,
+                    retryDelayMs: 1000,
+                    maxRetryDelayMs: 8000,
+                  },
+                },
+              },
+            }
+          : {
+              fragLoadingTimeOut: 20000,
+            }),
         startLevel: -1,
         capLevelToPlayerSize: true,
+        fLoader: createFilm4kFragLoader(activeBaseLoader) as any,
       });
       hlsRef.current = hls;
 
-      // Client-side ad-clean first (browser IP works, cloud IP blocked)
-      (async () => {
-        try {
-          const cleaned = await loadCleanedM3u8Url(rawCandidates[0]);
-          if (cancelled) { if (cleaned) revokeBlobUrl([cleaned.blobUrl, ...(cleaned.extraBlobs || [])]); return; }
-          if (cleaned) {
-            blobUrl = cleaned.blobUrl;
-            extraBlobs = [cleaned.blobUrl, ...(cleaned.extraBlobs || [])];
-            candidates.unshift(blobUrl);
-            candidateIndex = 0;
-            hls.loadSource(blobUrl);
-            return;
-          }
-        } catch { /* fall through */ }
-        if (!cancelled) hls.loadSource(candidates[0]);
-      })();
+      if (isFilm4k) {
+        hls.loadSource(candidates[0]);
+      } else {
+        // Client-side ad-clean first (browser IP works, cloud IP blocked)
+        (async () => {
+          try {
+            const cleaned = await loadCleanedM3u8Url(rawCandidates[0]);
+            if (cancelled) { if (cleaned) revokeBlobUrl([cleaned.blobUrl, ...(cleaned.extraBlobs || [])]); return; }
+            if (cleaned) {
+              blobUrl = cleaned.blobUrl;
+              extraBlobs = [cleaned.blobUrl, ...(cleaned.extraBlobs || [])];
+              candidates.unshift(blobUrl);
+              candidateIndex = 0;
+              hls.loadSource(blobUrl);
+              return;
+            }
+          } catch { /* fall through */ }
+          if (!cancelled) hls.loadSource(candidates[0]);
+        })();
+      }
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
@@ -949,10 +1009,30 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
         video.volume = isMuted ? 0 : volume;
         video.muted = isMuted;
       });
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        jumpInitialEmptyHoleIfNeeded();
+      });
 
       let errorCount = 0;
       hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+          jumpInitialEmptyHoleIfNeeded();
+        }
         if (data.fatal) {
+          if (data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR) {
+            const other = allServers.find((s) => s.server_name !== currentServer.server_name);
+            if (other) {
+              const ep = other.server_data.find((e) => e.slug === currentEpisode.slug) || other.server_data[0];
+              if (ep) {
+                const time = Math.max(0, (video.currentTime || 0) - 1);
+                onSelectEpisode(ep, other, time);
+                return;
+              }
+            }
+            setErrorMsg('Trình duyệt hoặc thiết bị này không hỗ trợ giải mã video 4K HEVC (H.265). Hãy mở bằng Chrome/Edge/Safari hoặc chọn nguồn phim khác.');
+            setIsLoading(false);
+            return;
+          }
           errorCount++;
           if (errorCount <= 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             hls.startLoad();
@@ -964,7 +1044,9 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = getMirrorUrls(currentEpisode.link_m3u8)[0] || getAdCleanUrl(currentEpisode.link_m3u8);
+      video.src = isFilm4k
+        ? getAdCleanUrl(currentEpisode.link_m3u8, false)
+        : (getMirrorUrls(currentEpisode.link_m3u8)[0] || getAdCleanUrl(currentEpisode.link_m3u8));
       video.addEventListener('loadedmetadata', () => {
         setIsLoading(false);
         if (initialTime > 5) video.currentTime = initialTime;
@@ -1007,6 +1089,9 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
     }
     const directRaw = getMirrorUrls(currentEpisode.link_m3u8)[0];
     if (!directRaw) return;
+    // Film4K 4K streams only expose a single massive rendition (30-45 MB/segment);
+    // skip secondary preview HLS to avoid doubling initial 4K downloads.
+    if (isFilm4kStreamUrl(directRaw)) return;
     let previewBlobs: string[] = [];
     let cancelled = false;
     const onSeeked = () => {
@@ -1032,6 +1117,7 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
           fragLoadingTimeOut: 15000,
           startLevel: 0, // lowest quality for fast preview
           capLevelToPlayerSize: true,
+          fLoader: createFilm4kFragLoader(Hls.DefaultConfig.loader) as any,
         });
         previewHlsRef.current = hls;
         hls.loadSource(src);
@@ -1043,7 +1129,7 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
           }
         });
       } else if (pv.canPlayType('application/vnd.apple.mpegurl')) {
-        pv.src = src;
+        pv.src = isFilm4kStreamUrl(src) ? getAdCleanUrl(src) : src;
       }
     };
     // Same cleaner as main player so preview aligns with cleaned timeline
@@ -1415,6 +1501,7 @@ export const SimplePlayer: React.FC<SimplePlayerProps> = memo(({
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onWaiting={() => setIsLoading(true)}
+            onCanPlay={() => setIsLoading(false)}
             onPlaying={() => setIsLoading(false)}
             onEnded={() => {
               if (nextEpisode) goToNextEpisode();

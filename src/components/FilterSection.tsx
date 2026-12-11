@@ -246,7 +246,7 @@ export const FilterSection: React.FC<FilterSectionProps> = ({
             </span>
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            Hơn hàng nghìn bộ phim Full HD phụ đề Vietsub từ KKPhim, OPhim và NguonC, 100% không quảng cáo, cập nhật liên tục.
+            Hơn hàng nghìn bộ phim Full HD / 4K phụ đề Vietsub từ KKPhim, OPhim, NguonC và Film4K, 100% không quảng cáo, cập nhật liên tục.
           </p>
         </div>
 
@@ -268,7 +268,7 @@ export const FilterSection: React.FC<FilterSectionProps> = ({
           <Database className="w-4 h-4 text-sky-400" />
           <span className="text-xs font-bold text-slate-300 uppercase tracking-wider">Chọn Nguồn Phim Vietsub:</span>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           {visibleSources.map((source) => {
             const isSelected = selectedSource === source.id;
             return (
@@ -297,10 +297,12 @@ export const FilterSection: React.FC<FilterSectionProps> = ({
                         ? 'bg-sky-950 text-sky-300 border border-sky-800'
                         : source.id === 'nguonc'
                         ? 'bg-amber-950 text-amber-300 border border-amber-800'
+                        : source.id === 'film4k'
+                        ? 'bg-violet-950 text-violet-300 border border-violet-800'
                         : 'bg-blue-900 text-blue-200'
                     }`}
                   >
-                    Vietsub
+                    {source.id === 'film4k' ? '4K / Vietsub' : 'Vietsub'}
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-400 line-clamp-1">{source.description}</p>

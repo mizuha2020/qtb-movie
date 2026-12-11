@@ -58,6 +58,21 @@ export const DEFAULT_SYSTEM_APIS: SystemApiEndpoint[] = [
     lastStatusCode: 200,
     lastChecked: Date.now(),
   },
+  {
+    id: 'film4k',
+    name: 'Film4K Ultra HD API',
+    category: 'movie',
+    baseUrl: 'https://film4k.net',
+    testUrl: 'https://film4k.net/api/home?browse=1&page=1',
+    description: 'Kho phim 4K / 1080p chất lượng cao từ film4k.net, đa dạng phim lẻ & phim bộ kèm phụ đề Việt.',
+    enabled: true,
+    isDefault: true,
+    priority: 4,
+    lastStatus: 'live',
+    lastLatencyMs: 220,
+    lastStatusCode: 200,
+    lastChecked: Date.now(),
+  },
 
   // 2. Manga APIs
   {
@@ -123,6 +138,21 @@ export const DEFAULT_SYSTEM_APIS: SystemApiEndpoint[] = [
 
   // 3. LiveTV / IPTV APIs
   {
+    id: 'iptv_xoilac',
+    name: 'Xôi Lạc TV & Thể Thao Kienplayer',
+    category: 'livetv',
+    baseUrl: 'https://tinyurl.com/xoilacz3',
+    testUrl: 'https://tinyurl.com/xoilacz3',
+    description: 'Nguồn tổng hợp phát trực tiếp bóng đá Ngoại Hạng Anh, Cúp C1, La Liga, Serie A từ Xôi Lạc, Giờ Vàng, Sao Kê, Khô Gà TV (450+ luồng kèm tên BLV tiếng Việt).',
+    enabled: true,
+    isDefault: true,
+    priority: 1,
+    lastStatus: 'live',
+    lastLatencyMs: 160,
+    lastStatusCode: 200,
+    lastChecked: Date.now(),
+  },
+  {
     id: 'iptv_tinhlagi',
     name: 'TinhLaGi TV Playlist',
     category: 'livetv',
@@ -131,7 +161,7 @@ export const DEFAULT_SYSTEM_APIS: SystemApiEndpoint[] = [
     description: 'Danh sách luồng truyền hình trực tuyến VTV, HTV, Thể thao và Giải trí hàng đầu.',
     enabled: true,
     isDefault: true,
-    priority: 1,
+    priority: 2,
     lastStatus: 'live',
     lastLatencyMs: 210,
     lastStatusCode: 200,
@@ -394,6 +424,9 @@ class SystemApiService {
     }
     if (baseUrl.includes('nguonc.com')) {
       return `${baseUrl}/api/films/phim-moi-cap-nhat?page=1`;
+    }
+    if (baseUrl.includes('film4k.net')) {
+      return `${baseUrl}/api/home?browse=1&page=1`;
     }
     if (baseUrl.includes('otruyen')) {
       return baseUrl.endsWith('/v1/api') ? `${baseUrl}/home` : `${baseUrl}/v1/api/home`;

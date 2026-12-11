@@ -1446,7 +1446,7 @@ export default function App() {
       let servers: EpisodeServer[] = movie.episodes || [];
 
       if (!servers || servers.length === 0) {
-        const detail = await movieApi.getMovieDetail(movie.slug);
+        const detail = await movieApi.getMovieDetail(movie.slug, movie.source);
         movieData = detail.movie || movie;
         servers = detail.episodes || [];
       }

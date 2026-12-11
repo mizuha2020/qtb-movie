@@ -144,6 +144,8 @@ export const MovieCard: React.FC<MovieCardProps> = React.memo(({
                     ? 'bg-emerald-950/90 text-emerald-300 border border-emerald-700/80'
                     : movie.source === 'ophim'
                     ? 'bg-sky-950/90 text-sky-300 border border-sky-700/80'
+                    : movie.source === 'film4k'
+                    ? 'bg-violet-950/90 text-violet-300 border border-violet-700/80'
                     : 'bg-amber-950/90 text-amber-300 border border-amber-700/80'
                 }`}
               >

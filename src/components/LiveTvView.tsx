@@ -28,10 +28,52 @@ import {
   Zap,
   ExternalLink,
   PictureInPicture2,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 import Hls from 'hls.js';
-import shaka from 'shaka-player';
 import { Capacitor } from '@capacitor/core';
+
+let shakaLoadPromise: Promise<any> | null = null;
+function loadShakaPlayer(): Promise<any> {
+  if (typeof window !== 'undefined' && (window as any).shaka?.Player) {
+    return Promise.resolve((window as any).shaka);
+  }
+  if (shakaLoadPromise) return shakaLoadPromise;
+  const cdnUrls = [
+    'https://cdn.jsdelivr.net/npm/shaka-player@5.2.7/dist/shaka-player.compiled.min.js',
+    'https://cdn.jsdelivr.net/npm/shaka-player@4.12.6/dist/shaka-player.compiled.min.js',
+  ];
+  shakaLoadPromise = new Promise((resolve, reject) => {
+    const tryLoad = (idx: number) => {
+      if (idx >= cdnUrls.length) {
+        shakaLoadPromise = null;
+        reject(new Error('Không thể tải Shaka Player từ CDN.'));
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = cdnUrls[idx];
+      script.async = true;
+      script.crossOrigin = 'anonymous';
+      script.onload = () => {
+        const s = (window as any).shaka;
+        if (s?.Player) {
+          try { s.polyfill?.installAll?.(); } catch {}
+          resolve(s);
+        } else {
+          tryLoad(idx + 1);
+        }
+      };
+      script.onerror = () => {
+        script.remove();
+        tryLoad(idx + 1);
+      };
+      document.head.appendChild(script);
+    };
+    tryLoad(0);
+  });
+  return shakaLoadPromise;
+}
 import { Account, Channel } from '../types';
 import { firestoreStorage } from '../services/firestoreStorage';
 import { getFullApiUrl } from '../services/apiConfig';
@@ -98,7 +140,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
   };
 
   // Source selection state
-  const LIVE_SOURCES = [
+  const BUILTIN_SOURCES = [
     {
       id: 'default',
       name: 'Default',
@@ -107,6 +149,15 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
       badge: 'ASEAN Cup & Ngoại Hạng Anh',
       desc: 'Nguồn mặc định: VTV1-6 HD, K+ Sport, ASEAN Cup 2026, Sky Sport, Canal+ Live',
       url: 'https://raw.githubusercontent.com/vuminhthanh12/vuminhthanh12/main/vmttv',
+    },
+    {
+      id: 'xoilac',
+      name: 'Xôi Lạc TV & Thể Thao Kienplayer',
+      shortName: 'Xôi Lạc TV',
+      count: '450+ Trận & BLV',
+      badge: 'Bóng Đá & BLV Tiếng Việt',
+      desc: 'Nguồn mới: Xôi Lạc TV, Giờ Vàng, Sao Kê, Khô Gà (https://tinyurl.com/xoilacz3) - Trực tiếp Ngoại Hạng Anh, Cúp C1, La Liga kèm BLV tiếng Việt',
+      url: 'https://tinyurl.com/xoilacz3',
     },
     {
       id: 'sports_epl',
@@ -127,14 +178,53 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
       url: 'https://raw.githubusercontent.com/phut90/tv/main/iptv.m3u',
     }
   ];
-  const [selectedSource, setSelectedSource] = useState<string>('default');
+
+  const [customSources, setCustomSources] = useState<Array<{
+    id: string;
+    name: string;
+    shortName: string;
+    count: string;
+    badge: string;
+    desc: string;
+    url: string;
+  }>>(() => {
+    try {
+      const saved = localStorage.getItem('gau_tv_custom_sources');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const LIVE_SOURCES = [...BUILTIN_SOURCES, ...customSources];
+
+  const [selectedSource, setSelectedSource] = useState<string>(() => {
+    try {
+      return localStorage.getItem('gau_tv_selected_source') || 'default';
+    } catch {
+      return 'default';
+    }
+  });
+
+  const handleSelectSource = (sourceId: string) => {
+    setSelectedSource(sourceId);
+    try {
+      localStorage.setItem('gau_tv_selected_source', sourceId);
+    } catch {}
+    setShowSourceModal(false);
+  };
+
+  // State for adding custom source in modal
+  const [showAddCustomSource, setShowAddCustomSource] = useState(false);
+  const [customSourceName, setCustomSourceName] = useState('');
+  const [customSourceUrl, setCustomSourceUrl] = useState('');
 
   const currentSourceObj = LIVE_SOURCES.find((s) => s.id === selectedSource) || LIVE_SOURCES[0];
 
   // Player state
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const shakaPlayerRef = useRef<shaka.Player | null>(null);
+  const shakaPlayerRef = useRef<any | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [volume, setVolume] = useState(1.0);
@@ -229,10 +319,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
     };
   }, [isPlaying, activeChannel]);
 
-  // Initialize Shaka polyfill
+  // Initialize Shaka polyfill only if already loaded (loaded lazily when MPD/DRM stream plays)
   useEffect(() => {
     try {
-      shaka.polyfill.installAll();
+      (window as any).shaka?.polyfill?.installAll?.();
     } catch (e) {
       void 0;
     }
@@ -415,6 +505,9 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
         if (!activeChannel || !loadedChannels.some((c) => c.url === activeChannel.url)) {
           setActiveChannel(loadedChannels[0]);
         }
+        if (selectedGroup !== 'Tất cả' && selectedGroup !== '⭐ Yêu thích' && !loadedChannels.some((c) => c.group === selectedGroup)) {
+          setSelectedGroup('Tất cả');
+        }
         try {
           localStorage.setItem(cacheKey, JSON.stringify(loadedChannels));
         } catch {}
@@ -506,6 +599,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
       video.pause();
     } catch (e) {}
 
+    let cancelled = false;
     const streamUrl = activeChannel.url;
     const isMpd =
       streamUrl.includes('.mpd') ||
@@ -531,7 +625,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
         });
       }
 
+      (async () => {
       try {
+        const shaka = await loadShakaPlayer();
+        if (cancelled) return;
         if (!shaka.Player.isBrowserSupported()) {
           setStreamError('Trình duyệt hiện tại không hỗ trợ Shaka Player / EME DRM.');
           setIsLoadingStream(false);
@@ -592,7 +689,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
           networkingEngine.clearAllRequestFilters();
           networkingEngine.clearAllResponseFilters();
 
-          networkingEngine.registerRequestFilter((type, request) => {
+          networkingEngine.registerRequestFilter((type: any, request: any) => {
             const originalUri = request.uris[0];
             if (!originalUri) return;
 
@@ -631,7 +728,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
 
           // Reset response.uri to original target URL so DASH manifests resolve relative segments correctly,
           // and sanitize ClearKey JWK responses to valid Base64URL
-          networkingEngine.registerResponseFilter((type, response) => {
+          networkingEngine.registerResponseFilter((type: any, response: any) => {
             if (type === shaka.net.NetworkingEngine.RequestType.LICENSE) {
               try {
                 const text = shaka.util.StringUtils.fromUTF8(response.data);
@@ -697,7 +794,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
             setIsLoadingStream(false);
             safePlay(video);
           })
-          .catch((loadErr) => {
+          .catch((loadErr: any) => {
             void 0;
             let loadMsg = 'Không thể tải luồng MPD';
             if (loadErr?.code === 1001) {
@@ -713,9 +810,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
             setIsPlaying(false);
           });
       } catch (err: any) {
-        setStreamError('Lỗi khởi tạo Shaka Player: ' + err.message);
-        setIsLoadingStream(false);
+        if (!cancelled) {
+          setStreamError('Lỗi khởi tạo Shaka Player: ' + err.message);
+          setIsLoadingStream(false);
+        }
       }
+      })();
     } else if (isTsStream) {
       // ===== 2. TS STREAM / XTREAM CODES (Ngoại Hạng Anh & Sports) =====
       // If Xtream codes stream has extension=ts, also test extension=m3u8 with Hls.js, or fallback to HTML5 video
@@ -828,6 +928,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
     }
 
     return () => {
+      cancelled = true;
       presenceService.stopSession();
       if (video) {
         try {
@@ -1733,33 +1834,60 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
             <div className="space-y-2.5">
               {LIVE_SOURCES.map((src) => {
                 const isSelected = selectedSource === src.id;
+                const isCustom = customSources.some((cs) => cs.id === src.id);
                 return (
                   <div
                     key={src.id}
-                    onClick={() => {
-                      setSelectedSource(src.id);
-                      setShowSourceModal(false);
-                    }}
+                    onClick={() => handleSelectSource(src.id)}
                     className={`p-3.5 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
                       isSelected
                         ? 'bg-gradient-to-r from-orange-950/60 to-slate-900 border-orange-500 shadow-lg shadow-orange-500/10'
                         : 'bg-slate-900/80 hover:bg-slate-800/80 border-slate-800 text-slate-300'
                     }`}
                   >
-                    <div className="space-y-1 min-w-0">
+                    <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-bold text-white">{src.name}</span>
-                        <span className="text-[10px] font-bold bg-orange-500/20 text-amber-300 border border-orange-500/30 px-2 py-0.2 rounded-full">
-                          {src.count}
-                        </span>
-                        <span className="text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.2 rounded-full">
-                          {src.badge}
-                        </span>
+                        {src.count && (
+                          <span className="text-[10px] font-bold bg-orange-500/20 text-amber-300 border border-orange-500/30 px-2 py-0.2 rounded-full">
+                            {src.count}
+                          </span>
+                        )}
+                        {src.badge && (
+                          <span className="text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.2 rounded-full">
+                            {src.badge}
+                          </span>
+                        )}
+                        {isCustom && (
+                          <span className="text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/30 px-2 py-0.2 rounded-full">
+                            Tự thêm
+                          </span>
+                        )}
                       </div>
-                      <p className="text-xs text-slate-400 leading-relaxed">{src.desc}</p>
+                      <p className="text-xs text-slate-400 leading-relaxed truncate">{src.desc || src.url}</p>
                     </div>
 
-                    <div className="shrink-0">
+                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => isCustom ? e.stopPropagation() : undefined}>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const next = customSources.filter((cs) => cs.id !== src.id);
+                            setCustomSources(next);
+                            try {
+                              localStorage.setItem('gau_tv_custom_sources', JSON.stringify(next));
+                            } catch {}
+                            if (selectedSource === src.id) {
+                              handleSelectSource('default');
+                            }
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-950/40 border border-slate-700/60 transition-colors"
+                          title="Xóa nguồn này"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                       {isSelected ? (
                         <div className="w-7 h-7 rounded-full bg-orange-600 flex items-center justify-center text-white shadow">
                           <Check className="w-4 h-4 stroke-[3]" />
@@ -1771,6 +1899,75 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({ currentAccount }) => {
                   </div>
                 );
               })}
+            </div>
+
+            {/* Add Custom Source Collapsible Form */}
+            <div className="border border-slate-800 rounded-2xl p-3 bg-slate-900/50 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowAddCustomSource(!showAddCustomSource)}
+                className="w-full flex items-center justify-between text-xs font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5" /> Thêm nguồn IPTV tùy chỉnh (M3U / JSON)
+                </span>
+                <span className="text-slate-400">{showAddCustomSource ? 'Thu gọn' : 'Mở rộng'}</span>
+              </button>
+
+              {showAddCustomSource && (
+                <div className="pt-2 space-y-2 text-xs">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Tên nguồn hiển thị</label>
+                    <input
+                      type="text"
+                      placeholder="Ví dụ: Kênh Thể Thao Mới..."
+                      value={customSourceName}
+                      onChange={(e) => setCustomSourceName(e.target.value)}
+                      className="w-full bg-[#080d1a] border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Đường dẫn M3U hoặc JSON</label>
+                    <input
+                      type="text"
+                      placeholder="https://...m3u hoặc https://.../stream.json"
+                      value={customSourceUrl}
+                      onChange={(e) => setCustomSourceUrl(e.target.value)}
+                      className="w-full bg-[#080d1a] border border-slate-700 rounded-xl px-3 py-2 text-white text-xs focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!customSourceUrl.trim()}
+                    onClick={() => {
+                      if (!customSourceUrl.trim()) return;
+                      const newId = `custom_${Date.now()}`;
+                      const name = customSourceName.trim() || 'Nguồn IPTV Tùy Chỉnh';
+                      const newSource = {
+                        id: newId,
+                        name: name,
+                        shortName: name.slice(0, 15),
+                        count: 'IPTV URL',
+                        badge: 'Tùy chỉnh',
+                        desc: customSourceUrl.trim(),
+                        url: customSourceUrl.trim(),
+                      };
+                      const next = [...customSources, newSource];
+                      setCustomSources(next);
+                      try {
+                        localStorage.setItem('gau_tv_custom_sources', JSON.stringify(next));
+                      } catch {}
+                      setCustomSourceName('');
+                      setCustomSourceUrl('');
+                      setShowAddCustomSource(false);
+                      handleSelectSource(newId);
+                    }}
+                    className="w-full bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 disabled:opacity-40 text-white font-bold py-2 rounded-xl text-xs transition-all shadow-md cursor-pointer"
+                  >
+                    Lưu & Sử dụng nguồn này ngay
+                  </button>
+                </div>
+              )}
             </div>
 
             <button

@@ -1,4 +1,4 @@
-import { Movie, MovieDetailResponse, MovieListResponse, EpisodeServer, ApiSource } from '../types';
+import { Movie, MovieDetailResponse, MovieListResponse, EpisodeServer, MovieEpisode, MovieSourceGroup, ApiSource } from '../types';
 import { getFullApiUrl, safeFetchJson, isNativeApp } from './apiConfig';
 import { systemApiService } from './systemApiService';
 import { db, rtdb, sanitizeData } from './firebase';
@@ -77,7 +77,7 @@ export const API_SOURCES: SourceOption[] = [
     name: 'Tất cả nguồn (All-in-One)',
     shortName: 'Tổng hợp',
     badgeColor: 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white',
-    description: 'Tự động tổng hợp và tìm kiếm từ KKPhim, OPhim và NguonC',
+    description: 'Tự động tổng hợp và tìm kiếm từ KKPhim, OPhim, NguonC và Film4K',
     hasM3u8: true,
     hasEmbed: true,
   },
@@ -108,6 +108,15 @@ export const API_SOURCES: SourceOption[] = [
     hasM3u8: false,
     hasEmbed: true,
   },
+  {
+    id: 'film4k',
+    name: 'Film4K (4K / FHD Vietsub)',
+    shortName: 'Film4K',
+    badgeColor: 'bg-violet-900/80 text-violet-300 border border-violet-700/60',
+    description: 'Kho phim 4K/1080p từ film4k.net, đa âm thanh & phụ đề Việt chuẩn',
+    hasM3u8: true,
+    hasEmbed: false,
+  },
 ];
 
 // Base fetchers using dynamic active base URLs
@@ -123,6 +132,14 @@ const getOPhimUrl = (endpoint: string) => {
 
 const getNguonCUrl = (endpoint: string) => {
   return `https://phim.nguonc.com/api/${endpoint.replace(/^\//, '')}`;
+};
+
+const getFilm4kBaseUrl = () => {
+  return systemApiService.getActiveBaseUrl('movie', 'film4k', 'https://film4k.net').replace(/\/$/, '');
+};
+
+const getFilm4kUrl = (endpoint: string) => {
+  return `${getFilm4kBaseUrl()}/api/${endpoint.replace(/^\//, '')}`;
 };
 
 // Current active source preference stored in memory/localStorage
@@ -1062,6 +1079,63 @@ async function fetchNguonC<T>(endpoint: string, params?: Record<string, any>): P
   return { status: 'success', items: [], msg: 'NguonC fetch failed' } as unknown as T;
 }
 
+async function fetchFilm4k<T>(endpoint: string, params?: Record<string, any>): Promise<T> {
+  if (!isMovieSourceEnabled('film4k')) return { list: [], items: [], total: 0, msg: 'Film4K disabled' } as unknown as T;
+  const clean = endpoint.replace(/^\//, '');
+  const query = params ? '?' + new URLSearchParams(params as any).toString() : '';
+
+  // 1. Try proxy
+  try {
+    const res = await fetch(getFullApiUrl(`/api/proxy/film4k/${clean}${query}`));
+    if (res.ok) {
+      const data = await res.json();
+      if (data && (Array.isArray(data.list) || data.movie)) return data;
+    }
+  } catch {}
+
+  // 2. Try direct
+  try {
+    const directUrl = `${getFilm4kUrl(clean)}${query}`;
+    const res = await fetch(directUrl);
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {}
+
+  return { list: [], items: [], total: 0, msg: 'Film4K fetch failed' } as unknown as T;
+}
+
+const FILM4K_GENRE_MAP: Record<string, string> = {
+  'hanh-dong': 'Phim Hành Động',
+  'tinh-cam': 'Phim Lãng Mạn',
+  'hai-huoc': 'Phim Hài',
+  'co-trang': 'Phim Lịch Sử',
+  'tam-ly': 'Phim Chính Kịch',
+  'hinh-su': 'Phim Hình Sự',
+  'chien-tranh': 'Phim Chiến Tranh',
+  'the-thao': 'Phim Chính Kịch',
+  'vo-thuat': 'Action & Adventure',
+  'vien-tuong': 'Phim Khoa Học Viễn Tưởng',
+  'phieu-luu': 'Phim Phiêu Lưu',
+  'khoa-hoc': 'Sci-Fi & Fantasy',
+  'kinh-di': 'Phim Kinh Dị',
+  'am-nhac': 'Phim Nhạc',
+  'than-thoai': 'Phim Giả Tượng',
+  'tai-lieu': 'Phim Tài Liệu',
+  'gia-dinh': 'Phim Gia Đình',
+  'bi-an': 'Phim Bí Ẩn',
+  'hoc-duong': 'Phim Chính Kịch',
+  'kinh-dien': 'Phim Gây Cấn',
+};
+
+const FILM4K_REVERSE_GENRE_MAP: Record<string, string> = Object.entries(FILM4K_GENRE_MAP).reduce(
+  (acc, [slug, label]) => {
+    if (!acc[label.toLowerCase()]) acc[label.toLowerCase()] = slug;
+    return acc;
+  },
+  {} as Record<string, string>
+);
+
 export const GENRES = [
   { name: 'Hành Động', slug: 'hanh-dong' },
   { name: 'Tình Cảm', slug: 'tinh-cam' },
@@ -1104,7 +1178,14 @@ export const YEARS = Array.from({ length: 15 }, (_, i) => 2026 - i);
 // Normalize single movie item
 function normalizeMovieItem(raw: any, source: ApiSource = 'kkphim'): Movie {
   const src = raw.source || source;
-  const srcLabel = src === 'kkphim' ? 'KKPhim' : src === 'ophim' ? 'OPhim' : 'NguonC';
+  const srcLabel =
+    src === 'kkphim'
+      ? 'KKPhim'
+      : src === 'ophim'
+      ? 'OPhim'
+      : src === 'film4k'
+      ? 'Film4K'
+      : 'NguonC';
 
   const backdrops = Array.isArray((raw as any).backdrops) ? (raw as any).backdrops : undefined;
   const logos = Array.isArray((raw as any).logos) ? (raw as any).logos : undefined;
@@ -1153,9 +1234,96 @@ function normalizeMovieItem(raw: any, source: ApiSource = 'kkphim'): Movie {
   };
 }
 
+function normalizeFilm4kItem(raw: any): Movie {
+  const titleVi = typeof raw.title === 'object' ? (raw.title?.vi || raw.title?.en || raw.slug) : (raw.title || raw.name || raw.slug || 'Chưa có tên');
+  const titleEn = typeof raw.title === 'object' ? (raw.title?.en || raw.title?.vi || '') : (raw.origin_name || raw.title || '');
+  const overview = typeof raw.overview === 'object' ? (raw.overview?.vi || raw.overview?.en || '') : (raw.overview || raw.content || '');
+  const poster = typeof raw.poster === 'object' ? (raw.poster?.vi || raw.poster?.en || '') : (raw.poster || raw.poster_url || '');
+  const backdrop = raw.backdrop || raw.backdrop_url || '';
+  const isTv = raw.mediaType === 'tv';
+  const quality = raw.maxRes || (raw.maxHeight >= 2160 ? '4K' : raw.maxHeight >= 1080 ? '1080p' : 'FHD');
+  const lang = raw.viDub && raw.viSubs ? 'TM + Vietsub' : raw.viDub ? 'Thuyết Minh' : 'Vietsub';
+  const epCurrent = isTv
+    ? (raw.epCount ? `Tập ${raw.epCount}${raw.epTotal ? `/${raw.epTotal}` : ''}` : 'Đang cập nhật')
+    : 'Full';
+
+  const rawGenres: string[] = Array.isArray(raw.genres?.vi)
+    ? raw.genres.vi
+    : Array.isArray(raw.genres?.en)
+    ? raw.genres.en
+    : [];
+  const categories = rawGenres.map((gName: string, idx: number) => {
+    const mappedSlug = FILM4K_REVERSE_GENRE_MAP[gName.toLowerCase()] || gName.toLowerCase().replace(/\s+/g, '-');
+    return { id: String(idx), name: gName, slug: mappedSlug };
+  });
+
+  const countryName = typeof raw.country === 'object' ? (raw.country?.vi || raw.country?.en || '') : (raw.country || '');
+  const countrySlug = raw.countrySlug || '';
+  const countries = countryName || countrySlug ? [{ id: countrySlug || '0', name: countryName || countrySlug.toUpperCase(), slug: countrySlug || 'au-my' }] : [];
+
+  return normalizeMovieItem(
+    {
+      _id: raw._id || raw.slug,
+      id: raw._id || raw.slug,
+      name: titleVi,
+      origin_name: titleEn,
+      slug: raw.slug || '',
+      content: overview,
+      type: isTv ? 'series' : 'single',
+      status: isTv && raw.epTotal && raw.epCount && raw.epCount < raw.epTotal ? 'ongoing' : 'completed',
+      poster_url: poster || backdrop,
+      thumb_url: poster || backdrop,
+      backdrop_url: backdrop || undefined,
+      tmdb: raw.tmdbId
+        ? {
+            id: String(raw.tmdbId),
+            type: isTv ? 'tv' : 'movie',
+            vote_average: raw.score,
+            vote_count: raw.votes,
+          }
+        : undefined,
+      episode_current: epCurrent,
+      episode_total: raw.epTotal ? String(raw.epTotal) : '',
+      quality,
+      lang,
+      year: raw.year ? Number(raw.year) : new Date().getFullYear(),
+      view: raw.views || 0,
+      category: categories,
+      country: countries,
+      source: 'film4k',
+      sourceLabel: 'Film4K',
+    },
+    'film4k'
+  );
+}
+
+function normalizeFilm4kList(raw: any, page = 1, limit = 24): MovieListResponse {
+  if (!raw || !Array.isArray(raw.list)) {
+    return { status: false, items: [] };
+  }
+  const items = raw.list.map((m: any) => normalizeFilm4kItem(m));
+  const totalItems = typeof raw.total === 'number' ? raw.total : items.length;
+  const currentPage = typeof raw.page === 'number' ? raw.page : page;
+  const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+  return {
+    status: true,
+    items,
+    pagination: {
+      totalItems,
+      totalItemsPerPage: limit,
+      currentPage,
+      totalPages,
+    },
+  };
+}
+
 // Normalize movie list format across all API response types
 function normalizeMovieList(raw: any, defaultSource: ApiSource = 'kkphim'): MovieListResponse {
   if (!raw) return { status: false, items: [] };
+
+  if (defaultSource === 'film4k' || Array.isArray(raw?.list)) {
+    return normalizeFilm4kList(raw);
+  }
 
   if (raw?.data?.items && Array.isArray(raw.data.items)) {
     return {
@@ -1217,25 +1385,32 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/phim-moi-cap-nhat', { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
-      // 'all' Mode: Fetch KKPhim + OPhim + NguonC concurrently & merge
-      const [kk, op, nc] = await Promise.allSettled([
+      // 'all' Mode: Fetch KKPhim + OPhim + NguonC + Film4K concurrently & merge
+      const [kk, op, nc, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('danh-sach/phim-moi-cap-nhat', { page }),
         fetchOPhim<any>('danh-sach/phim-moi-cap-nhat', { page }),
         fetchNguonC<any>('films/phim-moi-cap-nhat', { page }),
+        fetchFilm4k<any>('home', { browse: 1, page }),
       ]);
 
       const kkItems = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opItems = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
       const ncItems = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+      const f4kItems = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
       // Interleave items from each source for variety
-      const maxLen = Math.max(kkItems.length, opItems.length, ncItems.length);
+      const maxLen = Math.max(kkItems.length, opItems.length, ncItems.length, f4kItems.length);
       for (let i = 0; i < maxLen; i++) {
         if (kkItems[i] && !map.has(kkItems[i].slug)) map.set(kkItems[i].slug, kkItems[i]);
         if (opItems[i] && !map.has(opItems[i].slug)) map.set(opItems[i].slug, opItems[i]);
         if (ncItems[i] && !map.has(ncItems[i].slug)) map.set(ncItems[i].slug, ncItems[i]);
+        if (f4kItems[i] && !map.has(f4kItems[i].slug)) map.set(f4kItems[i].slug, f4kItems[i]);
       }
 
       const merged = Array.from(map.values());
@@ -1270,18 +1445,27 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/danh-sach/phim-bo', { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, type: 'tv', page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
       // 'all' Mode
-      const [kk, op] = await Promise.allSettled([
+      const [kk, op, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('v1/api/danh-sach/phim-bo', { page, limit }),
         fetchOPhim<any>('v1/api/danh-sach/phim-bo', { page, limit }),
+        fetchFilm4k<any>('home', { browse: 1, type: 'tv', page }),
       ]);
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
-      for (const m of [...kkList, ...opList]) {
-        if (!map.has(m.slug)) map.set(m.slug, m);
+      const maxLen = Math.max(kkList.length, opList.length, f4kList.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (kkList[i] && !map.has(kkList[i].slug)) map.set(kkList[i].slug, kkList[i]);
+        if (opList[i] && !map.has(opList[i].slug)) map.set(opList[i].slug, opList[i]);
+        if (f4kList[i] && !map.has(f4kList[i].slug)) map.set(f4kList[i].slug, f4kList[i]);
       }
 
       return {
@@ -1309,17 +1493,26 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/danh-sach/phim-le', { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, type: 'movie', page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
-      const [kk, op] = await Promise.allSettled([
+      const [kk, op, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('v1/api/danh-sach/phim-le', { page, limit }),
         fetchOPhim<any>('v1/api/danh-sach/phim-le', { page, limit }),
+        fetchFilm4k<any>('home', { browse: 1, type: 'movie', page }),
       ]);
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
-      for (const m of [...kkList, ...opList]) {
-        if (!map.has(m.slug)) map.set(m.slug, m);
+      const maxLen = Math.max(kkList.length, opList.length, f4kList.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (kkList[i] && !map.has(kkList[i].slug)) map.set(kkList[i].slug, kkList[i]);
+        if (opList[i] && !map.has(opList[i].slug)) map.set(opList[i].slug, opList[i]);
+        if (f4kList[i] && !map.has(f4kList[i].slug)) map.set(f4kList[i].slug, f4kList[i]);
       }
       return { status: true, items: Array.from(map.values()) };
     });
@@ -1343,22 +1536,29 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/danh-sach/hoat-hinh', { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, genre: 'Phim Hoạt Hình', page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
-      const [kk, op, nc] = await Promise.allSettled([
+      const [kk, op, nc, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('v1/api/danh-sach/hoat-hinh', { page, limit }),
         fetchOPhim<any>('v1/api/danh-sach/hoat-hinh', { page, limit }),
         fetchNguonC<any>('films/danh-sach/hoat-hinh', { page }),
+        fetchFilm4k<any>('home', { browse: 1, genre: 'Phim Hoạt Hình', page }),
       ]);
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
       const ncList = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
-      const maxLen = Math.max(kkList.length, opList.length, ncList.length);
+      const maxLen = Math.max(kkList.length, opList.length, ncList.length, f4kList.length);
       for (let i = 0; i < maxLen; i++) {
         if (kkList[i] && !map.has(kkList[i].slug)) map.set(kkList[i].slug, kkList[i]);
         if (opList[i] && !map.has(opList[i].slug)) map.set(opList[i].slug, opList[i]);
         if (ncList[i] && !map.has(ncList[i].slug)) map.set(ncList[i].slug, ncList[i]);
+        if (f4kList[i] && !map.has(f4kList[i].slug)) map.set(f4kList[i].slug, f4kList[i]);
       }
       
       const merged = Array.from(map.values());
@@ -1393,22 +1593,29 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/danh-sach/tv-shows', { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, genre: 'Chương Trình Truyền Hình', page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
-      const [kk, op, nc] = await Promise.allSettled([
+      const [kk, op, nc, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('v1/api/danh-sach/tv-shows', { page, limit }),
         fetchOPhim<any>('v1/api/danh-sach/tv-shows', { page, limit }),
         fetchNguonC<any>('films/danh-sach/tv-shows', { page }),
+        fetchFilm4k<any>('home', { browse: 1, genre: 'Chương Trình Truyền Hình', page }),
       ]);
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
       const ncList = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
-      const maxLen = Math.max(kkList.length, opList.length, ncList.length);
+      const maxLen = Math.max(kkList.length, opList.length, ncList.length, f4kList.length);
       for (let i = 0; i < maxLen; i++) {
         if (kkList[i] && !map.has(kkList[i].slug)) map.set(kkList[i].slug, kkList[i]);
         if (opList[i] && !map.has(opList[i].slug)) map.set(opList[i].slug, opList[i]);
         if (ncList[i] && !map.has(ncList[i].slug)) map.set(ncList[i].slug, ncList[i]);
+        if (f4kList[i] && !map.has(f4kList[i].slug)) map.set(f4kList[i].slug, f4kList[i]);
       }
       
       const merged = Array.from(map.values());
@@ -1441,7 +1648,14 @@ export const movieApi = {
     };
 
     return cachedFetch(cacheKey, async () => {
+      if (source === 'film4k') {
+        const f4kGenre = FILM4K_GENRE_MAP[genreSlug] || genreSlug;
+        const raw = await fetchFilm4k<any>('home', { browse: 1, genre: f4kGenre, page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
+
       const slugsToTry = genreAliases[genreSlug] || [genreSlug];
+      const f4kGenre = FILM4K_GENRE_MAP[genreSlug];
 
       for (const currentSlug of slugsToTry) {
         if (source === 'kkphim') {
@@ -1458,16 +1672,18 @@ export const movieApi = {
           if (res.items.length > 0) return res;
         } else {
           // 'all' Mode
-          const [kk, op, nc] = await Promise.allSettled([
+          const [kk, op, nc, f4k] = await Promise.allSettled([
             fetchKKPhim<any>(`v1/api/the-loai/${currentSlug}`, { page, limit }),
             fetchOPhim<any>(`v1/api/the-loai/${currentSlug}`, { page, limit }),
             fetchNguonC<any>(`films/the-loai/${currentSlug}`, { page }),
+            f4kGenre ? fetchFilm4k<any>('home', { browse: 1, genre: f4kGenre, page }) : Promise.resolve(null),
           ]);
           const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
           const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
           const ncList = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+          const f4kList = f4k.status === 'fulfilled' && f4k.value ? normalizeFilm4kList(f4k.value, page, limit).items : [];
           const map = new Map<string, Movie>();
-          for (const m of [...kkList, ...opList, ...ncList]) {
+          for (const m of [...kkList, ...opList, ...ncList, ...f4kList]) {
             if (!map.has(m.slug)) map.set(m.slug, m);
           }
           if (map.size > 0) {
@@ -1498,16 +1714,25 @@ export const movieApi = {
         const raw = await fetchNguonC<any>(`films/quoc-gia/${countrySlug}`, { page });
         return normalizeMovieList(raw, 'nguonc');
       }
+      if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, country: countrySlug, page });
+        return normalizeFilm4kList(raw, page, limit);
+      }
 
-      const [kk, op] = await Promise.allSettled([
+      const [kk, op, f4k] = await Promise.allSettled([
         fetchKKPhim<any>(`v1/api/quoc-gia/${countrySlug}`, { page, limit }),
         fetchOPhim<any>(`v1/api/quoc-gia/${countrySlug}`, { page, limit }),
+        fetchFilm4k<any>('home', { browse: 1, country: countrySlug, page }),
       ]);
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
       const map = new Map<string, Movie>();
-      for (const m of [...kkList, ...opList]) {
-        if (!map.has(m.slug)) map.set(m.slug, m);
+      const maxLen = Math.max(kkList.length, opList.length, f4kList.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (kkList[i] && !map.has(kkList[i].slug)) map.set(kkList[i].slug, kkList[i]);
+        if (opList[i] && !map.has(opList[i].slug)) map.set(opList[i].slug, opList[i]);
+        if (f4kList[i] && !map.has(f4kList[i].slug)) map.set(f4kList[i].slug, f4kList[i]);
       }
       return { status: true, items: Array.from(map.values()) };
     });
@@ -1553,6 +1778,9 @@ export const movieApi = {
           } else if (source === 'nguonc') {
             const raw = await fetchNguonC<any>('films/search', { keyword: kw, page });
             singleResult = normalizeMovieList(raw, 'nguonc');
+          } else if (source === 'film4k') {
+            const raw = await fetchFilm4k<any>('home', { browse: 1, q: kw, page });
+            singleResult = normalizeFilm4kList(raw, page, limit);
           }
         } catch {}
 
@@ -1590,18 +1818,20 @@ export const movieApi = {
       } catch {}
 
       // Fallback: parallel client search across all sources
-      const [kk, op, nc] = await Promise.allSettled([
+      const [kk, op, nc, f4k] = await Promise.allSettled([
         fetchKKPhim<any>('v1/api/tim-kiem', { keyword: kw, limit: 16 }),
         fetchOPhim<any>('v1/api/tim-kiem', { keyword: kw, limit: 16 }),
         fetchNguonC<any>('films/search', { keyword: kw }),
+        fetchFilm4k<any>('home', { browse: 1, q: kw, page }),
       ]);
 
       const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
       const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
       const ncList = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+      const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
 
       const map = new Map<string, Movie>();
-      for (const m of [...kkList, ...opList, ...ncList]) {
+      for (const m of [...kkList, ...opList, ...ncList, ...f4kList]) {
         if (!map.has(m.slug)) map.set(m.slug, m);
       }
 
@@ -1715,17 +1945,23 @@ export const movieApi = {
         const raw = await fetchNguonC<any>('films/danh-sach/phim-chieu-rap', { page });
         const res = normalizeMovieList(raw, 'nguonc');
         if (res.items.length > 0) items = res.items;
+      } else if (source === 'film4k') {
+        const raw = await fetchFilm4k<any>('home', { browse: 1, type: 'movie', page });
+        const res = normalizeFilm4kList(raw, page, limit);
+        if (res.items.length > 0) items = res.items;
       } else {
-        const [kk, op, nc] = await Promise.allSettled([
+        const [kk, op, nc, f4k] = await Promise.allSettled([
           fetchKKPhim<any>('v1/api/danh-sach/phim-chieu-rap', { page, limit }),
           fetchOPhim<any>('v1/api/danh-sach/phim-chieu-rap', { page, limit }),
           fetchNguonC<any>('films/danh-sach/phim-chieu-rap', { page }),
+          fetchFilm4k<any>('home', { browse: 1, type: 'movie', page }),
         ]);
         const kkList = kk.status === 'fulfilled' ? normalizeMovieList(kk.value, 'kkphim').items : [];
         const opList = op.status === 'fulfilled' ? normalizeMovieList(op.value, 'ophim').items : [];
         const ncList = nc.status === 'fulfilled' ? normalizeMovieList(nc.value, 'nguonc').items : [];
+        const f4kList = f4k.status === 'fulfilled' ? normalizeFilm4kList(f4k.value, page, limit).items : [];
         const map = new Map<string, Movie>();
-        for (const m of [...kkList, ...opList, ...ncList]) {
+        for (const m of [...kkList, ...opList, ...ncList, ...f4kList]) {
           if (!map.has(m.slug)) map.set(m.slug, m);
         }
         items = Array.from(map.values());
@@ -1752,99 +1988,243 @@ export const movieApi = {
     });
   },
 
-  // 11. Chi tiết phim + Danh sách tập (Hỗ trợ đổi nguồn & gộp Server phát)
+  // 11. Chi tiết phim + Danh sách tập (Hỗ trợ đa nguồn & chọn server theo từng nguồn)
   async getMovieDetail(slug: string, preferredSource?: ApiSource): Promise<MovieDetailResponse> {
     if (!slug) throw new Error('Mã phim không hợp lệ');
     const cacheKey = `detail:${slug}:${preferredSource || 'any'}`;
 
-    return cachedFetch(cacheKey, async () => {
-      let data: any = null;
-      let detectedSource: ApiSource = preferredSource || 'kkphim';
+    const SOURCE_LABELS: Record<string, string> = {
+      kkphim: 'KKPhim',
+      ophim: 'OPhim',
+      nguonc: 'NguonC',
+      film4k: 'Film4K',
+    };
 
-      // 1. Try KKPhim first
-      if (!preferredSource || preferredSource === 'kkphim' || preferredSource === 'all') {
-        try {
-          data = await fetchKKPhim<any>(`phim/${slug}`);
-          if (data && (data.status === true || data.movie)) {
-            detectedSource = 'kkphim';
-          }
-        } catch {}
-      }
+    const sortServersVietsubFirst = (list: EpisodeServer[]): EpisodeServer[] => {
+      const score = (name: string) => {
+        const n = (name || '').toLowerCase();
+        if (n.includes('vietsub')) return 0;
+        if (n.includes('tm') || n.includes('thuyết minh') || n.includes('thuyet minh')) return 1;
+        if (n.includes('lt') || n.includes('lồng tiếng') || n.includes('long tieng')) return 2;
+        if (n.includes('sn') || n.includes('song ngữ') || n.includes('song ngu')) return 3;
+        if (n.includes('pd') || n.includes('phụ đề') || n.includes('phu de')) return 4;
+        return 5;
+      };
+      return [...list].sort((a, b) => score(a.server_name) - score(b.server_name));
+    };
 
-      // 2. Try OPhim if KKPhim didn't return
-      if ((!data || !data.movie) && (!preferredSource || preferredSource === 'ophim' || preferredSource === 'all')) {
-        try {
-          data = await fetchOPhim<any>(`phim/${slug}`);
-          if (data && (data.status === true || data.movie)) {
-            detectedSource = 'ophim';
-          }
-        } catch {}
-      }
-
-      // 3. Try NguonC if still not found
-      if ((!data || !data.movie) && (!preferredSource || preferredSource === 'nguonc' || preferredSource === 'all')) {
-        try {
-          data = await fetchNguonC<any>(`film/${slug}`);
-          if (data && (data.status === 'success' || data.movie)) {
-            detectedSource = 'nguonc';
-          }
-        } catch {}
-      }
-
-      // 4. General fallback proxy if still not found
-      if (!data || !data.movie) {
-        try {
-          const res = await fetch(getFullApiUrl(`/api/proxy/movie/phim/${slug}`));
-          if (res.ok) data = await res.json();
-        } catch {}
-      }
-
-      if (!data || (!data.status && !data.movie)) {
-        throw new Error('Không thể tải thông tin chi tiết phim từ các nguồn Vietsub');
-      }
-
-      const rawMovie = data.movie || data;
-      const movie = normalizeMovieItem(rawMovie, detectedSource);
-
-      // Parse episodes - prioritize clean servers (TM/SN > PD) to avoid burnt-in ads
-      const rawEpisodes = data.episodes || rawMovie.episodes || [];
-      let episodes: EpisodeServer[] = Array.isArray(rawEpisodes)
-        ? rawEpisodes.map((s: any) => {
-            const serverName = s.server_name || s.name || 'Server Vietsub';
-            const items = s.server_data || s.items || [];
-            return {
-              server_name: serverName,
-              source: detectedSource,
-              server_data: Array.isArray(items)
+    const parseStandardEpisodes = (data: any, src: ApiSource, movieName: string): EpisodeServer[] => {
+      const rawEpisodes = data?.episodes || data?.movie?.episodes || [];
+      const parsed: EpisodeServer[] = Array.isArray(rawEpisodes)
+        ? rawEpisodes
+            .map((s: any) => {
+              const serverName = s.server_name || s.name || 'Server Vietsub';
+              const items = s.server_data || s.items || [];
+              const server_data: MovieEpisode[] = Array.isArray(items)
                 ? items.map((ep: any) => ({
                     name: String(ep.name || ep.episode_name || '1'),
                     slug: String(ep.slug || ep.episode_slug || ep.name || '1'),
-                    filename: ep.filename || movie.name,
+                    filename: ep.filename || movieName,
                     link_embed: ep.link_embed || ep.embed || '',
                     link_m3u8: ep.link_m3u8 || ep.m3u8 || ep.link_embed || '',
                   }))
-                : [],
-            };
-          })
+                : [];
+              return {
+                server_name: serverName,
+                source: src,
+                sourceLabel: SOURCE_LABELS[src] || src,
+                server_data,
+              };
+            })
+            .filter((srv) => srv.server_data.length > 0)
         : [];
-      // Sort: TM (thuyết minh sạch) > SN (song ngữ) > LT > PD (thường dính watermark/qc)
-      const score = (name: string) => {
-        const n = name.toLowerCase();
-        if (n.includes('tm') || n.includes('thuyet minh')) return 0;
-        if (n.includes('sn') || n.includes('song ngu')) return 1;
-        if (n.includes('lt') || n.includes('long tieng')) return 2;
-        if (n.includes('pd') || n.includes('phu de')) return 3;
-        if (n.includes('vietsub')) return 4;
-        return 5;
+      return sortServersVietsubFirst(parsed);
+    };
+
+    const parseFilm4kDetail = (data: any): { movie: Movie; rawMovie: any; servers: EpisodeServer[] } => {
+      const rawMovie = data.movie || data;
+      const f4kBase = getFilm4kBaseUrl();
+      const toAbsHls = (u: string) => {
+        if (!u) return '';
+        return u.startsWith('http://') || u.startsWith('https://') ? u : `${f4kBase}${u.startsWith('/') ? '' : '/'}${u}`;
       };
-      episodes = episodes.sort((a,b)=> score(a.server_name) - score(b.server_name));
+
+      const movie = normalizeFilm4kItem(rawMovie);
+      const serverMap = new Map<string, MovieEpisode[]>();
+      const rawEps = Array.isArray(data.episodes) ? data.episodes : [];
+
+      if (rawEps.length > 0) {
+        const hasMultiSeasons = rawEps.some((ep: any) => Number(ep.season) > 1);
+        for (const ep of rawEps) {
+          const seasonNum = Number(ep.season) || 1;
+          const epNum = ep.episode ?? 1;
+          const epName = hasMultiSeasons ? `S${seasonNum} Tập ${epNum}` : `Tập ${epNum}`;
+          const epSlug = hasMultiSeasons ? `s${seasonNum}e${epNum}` : `tap-${epNum}`;
+          const epSources = Array.isArray(ep.sources) ? [...ep.sources] : [];
+          if (epSources.length === 0 && ep.hlsUrl) {
+            epSources.push({ label: 'Vietsub / Đa âm thanh', url: ep.hlsUrl });
+          }
+          for (const src of epSources) {
+            const absUrl = toAbsHls(src?.url || '');
+            if (!absUrl) continue;
+            const srvLabel = src.label || 'Server 1 (Film4K)';
+            const list = serverMap.get(srvLabel) || [];
+            list.push({
+              name: epName,
+              slug: epSlug,
+              filename: `${movie.name} - ${epName}`,
+              link_embed: '',
+              link_m3u8: absUrl,
+            });
+            serverMap.set(srvLabel, list);
+          }
+        }
+      } else {
+        const movieSources = Array.isArray(data.sources) ? [...data.sources] : [];
+        if (movieSources.length === 0 && rawMovie.hlsUrl) {
+          movieSources.push({ label: 'Vietsub / Đa âm thanh', url: rawMovie.hlsUrl });
+        }
+        for (const src of movieSources) {
+          const absUrl = toAbsHls(src?.url || '');
+          if (!absUrl) continue;
+          const srvLabel = src.label || 'Server 1 (Film4K)';
+          const list = serverMap.get(srvLabel) || [];
+          list.push({
+            name: 'Full',
+            slug: 'full',
+            filename: movie.name,
+            link_embed: '',
+            link_m3u8: absUrl,
+          });
+          serverMap.set(srvLabel, list);
+        }
+      }
+
+      const servers: EpisodeServer[] = sortServersVietsubFirst(
+        Array.from(serverMap.entries()).map(([server_name, server_data]) => ({
+          server_name,
+          source: 'film4k' as ApiSource,
+          sourceLabel: 'Film4K',
+          server_data,
+        }))
+      );
+
+      return { movie, rawMovie, servers };
+    };
+
+    const fetchFromSource = async (
+      src: 'kkphim' | 'ophim' | 'nguonc' | 'film4k'
+    ): Promise<{
+      source: ApiSource;
+      sourceLabel: string;
+      movie: Movie;
+      rawMovie: any;
+      servers: EpisodeServer[];
+    } | null> => {
+      if (!isMovieSourceEnabled(src)) return null;
+      try {
+        if (src === 'kkphim') {
+          const d = await fetchKKPhim<any>(`phim/${slug}`);
+          if (d && (d.status === true || d.movie) && d.movie) {
+            const movie = normalizeMovieItem(d.movie, 'kkphim');
+            const servers = parseStandardEpisodes(d, 'kkphim', movie.name);
+            return { source: 'kkphim', sourceLabel: 'KKPhim', movie, rawMovie: d.movie, servers };
+          }
+        } else if (src === 'ophim') {
+          const d = await fetchOPhim<any>(`phim/${slug}`);
+          if (d && (d.status === true || d.movie) && d.movie) {
+            const movie = normalizeMovieItem(d.movie, 'ophim');
+            const servers = parseStandardEpisodes(d, 'ophim', movie.name);
+            return { source: 'ophim', sourceLabel: 'OPhim', movie, rawMovie: d.movie, servers };
+          }
+        } else if (src === 'nguonc') {
+          const d = await fetchNguonC<any>(`film/${slug}`);
+          if (d && (d.status === 'success' || d.movie) && d.movie) {
+            const movie = normalizeMovieItem(d.movie, 'nguonc');
+            const servers = parseStandardEpisodes(d, 'nguonc', movie.name);
+            return { source: 'nguonc', sourceLabel: 'NguonC', movie, rawMovie: d.movie, servers };
+          }
+        } else if (src === 'film4k') {
+          let d = await fetchFilm4k<any>(`watch/${slug}`);
+          if (!d || !d.movie) {
+            d = await fetchFilm4k<any>(`title/${slug}`);
+          }
+          if (d && d.movie) {
+            const parsed = parseFilm4kDetail(d);
+            return { source: 'film4k', sourceLabel: 'Film4K', ...parsed };
+          }
+        }
+      } catch {}
+      return null;
+    };
+
+    return cachedFetch(cacheKey, async () => {
+      const baseOrder: Array<'kkphim' | 'ophim' | 'nguonc' | 'film4k'> = ['kkphim', 'ophim', 'nguonc', 'film4k'];
+      const orderedSources =
+        preferredSource && preferredSource !== 'all'
+          ? [preferredSource as 'kkphim' | 'ophim' | 'nguonc' | 'film4k', ...baseOrder.filter((s) => s !== preferredSource)]
+          : baseOrder;
+
+      const settled = await Promise.allSettled(orderedSources.map((s) => fetchFromSource(s)));
+      const matches = settled
+        .map((r) => (r.status === 'fulfilled' ? r.value : null))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r && r.movie));
+
+      // Fallback to general movie proxy if all 4 failed
+      if (matches.length === 0) {
+        try {
+          const res = await fetch(getFullApiUrl(`/api/proxy/movie/phim/${slug}`));
+          if (res.ok) {
+            const d = await res.json();
+            if (d && (d.status || d.movie)) {
+              const rawMovie = d.movie || d;
+              const movie = normalizeMovieItem(rawMovie, preferredSource || 'kkphim');
+              const servers = parseStandardEpisodes(d, preferredSource || 'kkphim', movie.name);
+              matches.push({
+                source: preferredSource || 'kkphim',
+                sourceLabel: SOURCE_LABELS[preferredSource || 'kkphim'] || 'KKPhim',
+                movie,
+                rawMovie,
+                servers,
+              });
+            }
+          }
+        } catch {}
+      }
+
+      if (matches.length === 0) {
+        throw new Error('Không thể tải thông tin chi tiết phim từ các nguồn Vietsub');
+      }
+
+      // Prefer a match that actually has servers if the preferred one had 0 servers
+      const primary = matches.find((m) => m.servers.length > 0) || matches[0];
+      const movie = { ...primary.movie };
+      const rawMovie = primary.rawMovie;
+      const episodes = primary.servers;
+
+      const sources: MovieSourceGroup[] = matches
+        .filter((m) => m.servers.length > 0)
+        .map((m) => ({
+          source: m.source,
+          sourceLabel: m.sourceLabel,
+          servers: m.servers,
+          movieSlug: m.movie.slug || slug,
+        }));
+      if (sources.length === 0) {
+        sources.push({
+          source: primary.source,
+          sourceLabel: primary.sourceLabel,
+          servers: episodes,
+          movieSlug: movie.slug || slug,
+        });
+      }
 
       // Enrich movie with TMDB backdrop & logo if tmdb ID exists
-      const tmdbId = rawMovie.tmdb?.id || (rawMovie as any).tmdb_id;
-      const tmdbType = rawMovie.tmdb?.type || rawMovie.type;
-      if (tmdbId && /^\d+$/.test(String(tmdbId).trim())) {
+      const rawTmdbId = rawMovie?.tmdb?.id || rawMovie?.tmdb_id || rawMovie?.tmdbId;
+      const rawTmdbType = rawMovie?.tmdb?.type || (rawMovie?.mediaType === 'tv' ? 'tv' : rawMovie?.type);
+      if (rawTmdbId && /^\d+$/.test(String(rawTmdbId).trim())) {
         try {
-          const assets = await getTmdbAssets(String(tmdbId).trim(), tmdbType);
+          const assets = await getTmdbAssets(String(rawTmdbId).trim(), rawTmdbType);
           if (assets.backdropUrl) {
             movie.backdrop_url = assets.backdropUrl;
             if (!movie.backdrops || movie.backdrops.length === 0) {
@@ -1862,14 +2242,93 @@ export const movieApi = {
 
       return {
         status: true,
-        msg: data.msg || 'done',
+        msg: 'done',
         movie: {
           ...movie,
           episodes,
         },
         episodes,
+        sources,
       };
     });
+  },
+
+  // 11b. Tìm thêm nguồn khác cùng phim theo TMDB ID / Tên phim (khi slug khác nhau giữa các nguồn)
+  async findCrossSourceMatches(movie: Movie, alreadyFoundSources: ApiSource[]): Promise<MovieSourceGroup[]> {
+    if (!movie) return [];
+    const existingSet = new Set<ApiSource>(alreadyFoundSources);
+    const allSources: Array<'kkphim' | 'ophim' | 'nguonc' | 'film4k'> = ['kkphim', 'ophim', 'nguonc', 'film4k'];
+    const missingSources = allSources.filter((s) => !existingSet.has(s) && isMovieSourceEnabled(s));
+    if (missingSources.length === 0) return [];
+
+    const norm = (s?: string) =>
+      (s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const targetNames = [norm(movie.origin_name), norm(movie.name)].filter(Boolean);
+    if (targetNames.length === 0) return [];
+    const targetTmdb = movie.tmdb?.id ? String(movie.tmdb.id).trim() : '';
+    const targetYear = Number(movie.year) || 0;
+    const isStrictSeriesTarget = movie.type === 'series' || movie.type === 'tvshows';
+    const searchQuery = (movie.origin_name || movie.name || '').trim();
+    if (!searchQuery) return [];
+
+    const isItemMatch = (cand: Movie): boolean => {
+      const candTmdb = cand.tmdb?.id ? String(cand.tmdb.id).trim() : '';
+      if (targetTmdb && candTmdb && targetTmdb === candTmdb) return true;
+      const candNames = [norm(cand.origin_name), norm(cand.name)].filter(Boolean);
+      const exactTitle = candNames.some((cn) => targetNames.includes(cn));
+      if (!exactTitle) return false;
+      if (targetYear > 1900 && cand.year && Math.abs(Number(cand.year) - targetYear) > 2) return false;
+      const candSeries = cand.type === 'series' || cand.type === 'tvshows';
+      if (movie.type === 'single' && candSeries) return false;
+      if (isStrictSeriesTarget && cand.type === 'single') return false;
+      return true;
+    };
+
+    const settled = await Promise.allSettled(
+      missingSources.map(async (src): Promise<MovieSourceGroup | null> => {
+        try {
+          let candidates: Movie[] = [];
+          if (src === 'kkphim') {
+            const raw = await fetchKKPhim<any>('v1/api/tim-kiem', { keyword: searchQuery, limit: 10 });
+            candidates = normalizeMovieList(raw, 'kkphim').items;
+          } else if (src === 'ophim') {
+            const raw = await fetchOPhim<any>('v1/api/tim-kiem', { keyword: searchQuery, limit: 10 });
+            candidates = normalizeMovieList(raw, 'ophim').items;
+          } else if (src === 'nguonc') {
+            const raw = await fetchNguonC<any>('films/search', { keyword: searchQuery });
+            candidates = normalizeMovieList(raw, 'nguonc').items;
+          } else if (src === 'film4k') {
+            const raw = await fetchFilm4k<any>('home', { browse: 1, q: searchQuery, page: 1 });
+            candidates = normalizeFilm4kList(raw, 1, 12).items;
+          }
+          const matched = candidates.find(isItemMatch);
+          if (!matched || !matched.slug) return null;
+          const detail = await this.getMovieDetail(matched.slug, src);
+          const group = detail.sources?.find((g) => g.source === src);
+          if (group && group.servers.length > 0) return group;
+          if (detail.episodes && detail.episodes.length > 0) {
+            return {
+              source: src,
+              sourceLabel: src === 'kkphim' ? 'KKPhim' : src === 'ophim' ? 'OPhim' : src === 'nguonc' ? 'NguonC' : 'Film4K',
+              servers: detail.episodes,
+              movieSlug: matched.slug,
+            };
+          }
+        } catch {}
+        return null;
+      })
+    );
+
+    return settled
+      .map((r) => (r.status === 'fulfilled' ? r.value : null))
+      .filter((g): g is MovieSourceGroup => Boolean(g && g.servers.length > 0));
   },
 
   // 12. Hero Popular TMDB (en-US, region VN) - validated có trong API phim hiện tại

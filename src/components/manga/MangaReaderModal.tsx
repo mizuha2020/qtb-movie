@@ -52,9 +52,9 @@ import {
 
 export const MANGA_READER_MUSIC_TRACKS = [
   { id: 'off', label: 'Tắt nhạc', subLabel: 'Không phát nhạc nền', src: '', icon: '🔇' },
-  { id: 'du-duong', label: 'Nhạc du dương', subLabel: 'Nhạc nhẹ thư giãn khi đọc (7.5 phút, loop)', src: '/sounds/music_du_duong.mp3', icon: '🎵' },
-  { id: 'mua', label: 'Tiếng mưa', subLabel: 'Tiếng mưa rơi êm dịu (18.6 phút, loop)', src: '/sounds/music_mua.mp3', icon: '🌧️' },
-  { id: 'lofi', label: 'Nhạc Lofi', subLabel: 'Lofi chill thư giãn (19 phút, loop)', src: '/sounds/music_lofi.mp3', icon: '🎧' },
+  { id: 'du-duong', label: 'Nhạc du dương', subLabel: 'Nhạc nhẹ thư giãn khi đọc (7.5 phút, loop)', src: 'https://quocthubay-movie.ai.studio/sounds/music_du_duong.mp3', icon: '🎵' },
+  { id: 'mua', label: 'Tiếng mưa', subLabel: 'Tiếng mưa rơi êm dịu (18.6 phút, loop)', src: 'https://quocthubay-movie.ai.studio/sounds/music_mua.mp3', icon: '🌧️' },
+  { id: 'lofi', label: 'Nhạc Lofi', subLabel: 'Lofi chill thư giãn (19 phút, loop)', src: 'https://quocthubay-movie.ai.studio/sounds/music_lofi.mp3', icon: '🎧' },
 ] as const;
 
 export type MangaMusicTrackId = (typeof MANGA_READER_MUSIC_TRACKS)[number]['id'];

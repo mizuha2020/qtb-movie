@@ -187,15 +187,161 @@ export function parseClearkeyToHexMap(licenseKeyStr: string): Record<string, str
  * - #EXTVLCOPT:http-user-agent=... or #EXTVLCOPT:user-agent=...
  * - #EXTHTTP:{"User-Agent":"..."}
  */
+/**
+ * Parses IPTV playlists provided in JSON structure:
+ * - Providers / Multi-provider format (e.g. Xôi Lạc TV, Giờ Vàng, Kienplayer)
+ * - Standard groups & channels (e.g. HQClick mon.json)
+ * - Flat channel arrays
+ */
+export function parseJsonIptvChannels(data: any): Channel[] {
+  const list: Channel[] = [];
+  if (!data) return list;
+
+  // Case 1: Multi-provider format (e.g. Xôi Lạc TV, Giờ Vàng, Khô Gà, Sao Kê)
+  if (data.providers && Array.isArray(data.providers)) {
+    for (const p of data.providers) {
+      const pName = p.name || 'Xôi Lạc TV';
+      for (const grp of p.groups || []) {
+        const groupName = grp.name || 'Bóng Đá Trực Tiếp';
+        if (grp.id === 'xoilac-error' || groupName.includes('Không tải được') || groupName.includes('Lỗi')) {
+          continue;
+        }
+
+        for (const ch of grp.channels || []) {
+          const chName = ch.name || 'Trận Đấu';
+          const logo =
+            ch.image?.url ||
+            ch.home_logo ||
+            ch.away_logo ||
+            ch.logo ||
+            'https://upload.wikimedia.org/wikipedia/commons/thumb/1/15/K%2B_SPORT_1_logo_2021.png/320px-K%2B_SPORT_1_logo_2021.png';
+
+          const streams: Array<{ name: string; url: string }> = [];
+          for (const src of ch.sources || []) {
+            for (const cnt of src.contents || []) {
+              for (const st of cnt.streams || []) {
+                const url = st.remote_data?.url || st.url;
+                if (url && typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'))) {
+                  streams.push({
+                    name: st.name || src.name || '',
+                    url: url.trim(),
+                  });
+                }
+              }
+            }
+          }
+
+          if (streams.length > 0) {
+            streams.forEach((st) => {
+              const streamLabel = st.name ? ` (${st.name})` : '';
+              const liveTag = ch.is_live ? '🔴 ' : '';
+              list.push({
+                name: `${liveTag}${chName}${streamLabel}`,
+                logo: logo,
+                group: `${pName} - ${groupName}`,
+                url: st.url,
+              });
+            });
+          }
+        }
+      }
+    }
+    if (list.length > 0) return list;
+  }
+
+  // Case 2: Simple array data.channels
+  if (data.channels && Array.isArray(data.channels)) {
+    for (const ch of data.channels) {
+      if (ch.url) {
+        list.push({
+          name: ch.name || 'Kênh TV',
+          logo: ch.logo || ch.image?.url || '',
+          group: ch.group || 'Truyền Hình',
+          url: ch.url,
+          drmKey: ch.drmKey,
+          licenseType: ch.licenseType,
+          userAgent: ch.userAgent || ch.http_user_agent,
+        });
+      }
+    }
+    if (list.length > 0) return list;
+  }
+
+  // Case 3: Grouped channels (e.g. data.groups -> channels)
+  if (data.groups && Array.isArray(data.groups) && data.groups.length > 0) {
+    for (const grp of data.groups) {
+      const groupName = grp.name || 'Kênh TV';
+      if (grp.channels && Array.isArray(grp.channels)) {
+        for (const ch of grp.channels) {
+          const chName = ch.name || 'Kênh TV';
+          const logo = ch.image?.url || ch.logo || '';
+          const chUA = ch.userAgent || ch.http_user_agent || ch.headers?.['User-Agent'];
+
+          const findStreamUrls = (obj: any): string[] => {
+            let found: string[] = [];
+            if (!obj) return found;
+            if (typeof obj === 'string' && (obj.startsWith('http://') || obj.startsWith('https://'))) {
+              return [obj];
+            }
+            if (Array.isArray(obj)) {
+              for (const item of obj) found = found.concat(findStreamUrls(item));
+              return found;
+            }
+            if (typeof obj === 'object') {
+              if (obj.url && typeof obj.url === 'string' && (obj.url.startsWith('http://') || obj.url.startsWith('https://'))) {
+                found.push(obj.url);
+              }
+              if (obj.remote_data?.url && typeof obj.remote_data.url === 'string' && (obj.remote_data.url.startsWith('http://') || obj.remote_data.url.startsWith('https://'))) {
+                found.push(obj.remote_data.url);
+              }
+              if (obj.stream_links && Array.isArray(obj.stream_links)) {
+                for (const sl of obj.stream_links) {
+                  if (sl.url) found.push(sl.url);
+                }
+              }
+              for (const k of Object.keys(obj)) {
+                if (k !== 'url' && k !== 'image' && k !== 'home_logo' && k !== 'away_logo') {
+                  found = found.concat(findStreamUrls(obj[k]));
+                }
+              }
+            }
+            return Array.from(new Set(found));
+          };
+
+          const streamUrls = findStreamUrls(ch.sources || ch);
+          for (const streamUrl of streamUrls) {
+            if (streamUrl) {
+              list.push({
+                name: chName,
+                logo: logo || 'https://images.unsplash.com/photo-1593784991095-a205069470b6?w=100&auto=format&fit=crop&q=60',
+                group: groupName,
+                url: streamUrl,
+                drmKey: ch.drmKey || ch.license_key,
+                licenseType: ch.licenseType || ch.license_type,
+                userAgent: chUA,
+              });
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return list;
+}
+
 export function parseM3uWithDrmAndUA(m3uContent: string): Channel[] {
   const list: Channel[] = [];
   if (!m3uContent || m3uContent.length < 10) return list;
 
-  // If input is JSON format (e.g. from an API)
+  // If input is JSON format (e.g. from an API or Xoilac/Kienplayer JSON)
   if (m3uContent.trim().startsWith('{') || m3uContent.trim().startsWith('[')) {
     try {
       const json = JSON.parse(m3uContent);
       if (Array.isArray(json)) return json;
+      const parsedFromHelper = parseJsonIptvChannels(json);
+      if (parsedFromHelper.length > 0) return parsedFromHelper;
       if (json.channels && Array.isArray(json.channels)) return json.channels;
     } catch {
       // Continue as plain text M3U

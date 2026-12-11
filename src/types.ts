@@ -29,7 +29,7 @@ export interface MovieEpisode {
   link_m3u8: string;
 }
 
-export type ApiSource = 'all' | 'kkphim' | 'ophim' | 'nguonc';
+export type ApiSource = 'all' | 'kkphim' | 'ophim' | 'nguonc' | 'film4k';
 
 export interface EpisodeServer {
   server_name: string;
@@ -96,11 +96,19 @@ export interface Movie {
   sourceLabel?: string;
 }
 
+export interface MovieSourceGroup {
+  source: ApiSource;
+  sourceLabel: string;
+  servers: EpisodeServer[];
+  movieSlug?: string;
+}
+
 export interface MovieDetailResponse {
   status: boolean;
   msg: string;
   movie: Movie;
   episodes: EpisodeServer[];
+  sources?: MovieSourceGroup[];
 }
 
 export interface MovieListPagination {
