@@ -111,6 +111,14 @@ export const GauPlayer: React.FC<GauPlayerProps> = memo(({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [qualityLevels, setQualityLevels] = useState<{ height: number; level: number; bitrate?: number }[]>([]);
   const [currentQuality, setCurrentQuality] = useState<number>(-1);
+  const isFilm4k = useMemo(() => {
+    const raw = getMirrorUrls(currentEpisode.link_m3u8)[0];
+    return isFilm4kStreamUrl(raw || currentEpisode.link_m3u8);
+  }, [currentEpisode.link_m3u8]);
+  const [audioTracks, setAudioTracks] = useState<{ id: number; name: string; lang?: string }[]>([]);
+  const [currentAudioTrack, setCurrentAudioTrack] = useState<number>(0);
+  const [subtitleTracks, setSubtitleTracks] = useState<{ id: number; name: string; lang?: string }[]>([]);
+  const [currentSubtitleTrack, setCurrentSubtitleTrack] = useState<number>(-1);
   const [showSettings, setShowSettings] = useState(false);
   const [showServerMenu, setShowServerMenu] = useState(false);
   const [showEpisodes, setShowEpisodes] = useState(false);
@@ -651,8 +659,41 @@ export const GauPlayer: React.FC<GauPlayerProps> = memo(({
           return true;
         });
         setQualityLevels(deduped.length ? deduped : levels);
+        if (hls.audioTracks) {
+          setAudioTracks(hls.audioTracks);
+          if (isFilm4k && hls.audioTracks.length > 0) {
+            const vieTrack = hls.audioTracks.find(t => t.lang === 'vie' || (t.name || '').toLowerCase().includes('thuyết minh') || (t.name || '').toLowerCase().includes('việt') || (t.name || '').toLowerCase().includes('tiếng việt'));
+            if (vieTrack && hls.audioTrack !== vieTrack.id) {
+              hls.audioTrack = vieTrack.id;
+              setCurrentAudioTrack(vieTrack.id);
+            }
+          }
+        }
+        if (typeof hls.audioTrack === 'number') setCurrentAudioTrack(hls.audioTrack);
+        if (hls.subtitleTracks) setSubtitleTracks(hls.subtitleTracks);
+        if (typeof hls.subtitleTrack === 'number') setCurrentSubtitleTrack(hls.subtitleTrack);
         if (initialTime > 5) video.currentTime = initialTime;
         video.play().catch(() => {});
+      });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_, data) => {
+        const tracks = data.audioTracks || [];
+        setAudioTracks(tracks);
+        if (isFilm4k && tracks.length > 0) {
+          const vieTrack = tracks.find(t => t.lang === 'vie' || (t.name || '').toLowerCase().includes('thuyết minh') || (t.name || '').toLowerCase().includes('việt') || (t.name || '').toLowerCase().includes('tiếng việt'));
+          if (vieTrack && hls.audioTrack !== vieTrack.id) {
+            hls.audioTrack = vieTrack.id;
+            setCurrentAudioTrack(vieTrack.id);
+          }
+        }
+      });
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_, data) => {
+        setCurrentAudioTrack(data.id);
+      });
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, (_, data) => {
+        setSubtitleTracks(data.subtitleTracks || []);
+      });
+      hls.on(Hls.Events.SUBTITLE_TRACK_SWITCH, (_, data) => {
+        setCurrentSubtitleTrack(data.id);
       });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         jumpInitialEmptyHoleIfNeeded();
@@ -1789,13 +1830,78 @@ export const GauPlayer: React.FC<GauPlayerProps> = memo(({
                   {showServerMenu && (
                     <>
                       <div className="sm:hidden fixed inset-0 z-40 bg-black/60" onClick={() => setShowServerMenu(false)} onTouchEnd={() => setShowServerMenu(false)} />
-                      <div className="player-menu-panel z-50 bg-[#1c1c1e] border border-white/10 shadow-2xl fixed inset-x-0 bottom-0 rounded-t-2xl p-4 pb-[max(20px,env(safe-area-inset-bottom,0px))] max-h-[60vh] overflow-auto sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-10 sm:rounded-xl sm:p-2 sm:w-48 sm:max-h-60 sm:pb-2">
+                      <div className="player-menu-panel z-50 bg-[#1c1c1e] border border-white/10 shadow-2xl fixed inset-x-0 bottom-0 rounded-t-2xl p-4 pb-[max(20px,env(safe-area-inset-bottom,0px))] max-h-[70vh] overflow-auto sm:absolute sm:inset-x-auto sm:right-0 sm:bottom-10 sm:rounded-xl sm:p-3 sm:w-64 sm:max-h-80 sm:pb-3">
                         <div className="sm:hidden w-10 h-1 rounded-full bg-white/20 mx-auto mb-3" />
-                        <p className="text-[11px] font-bold text-white/50 uppercase mb-2 px-1">Âm thanh & Phụ đề</p>
-                        {allServers.map(s => (
-                          <button key={s.server_name} onClick={() => { const ep = s.server_data.find(e => e.slug === currentEpisode.slug) || s.server_data[0]; if (ep) onSelectEpisode(ep, s, videoRef.current?.currentTime); setShowServerMenu(false); }} className={`w-full text-left px-3 py-3 sm:py-2 rounded-xl sm:rounded-lg text-sm sm:text-xs mb-1 active:scale-[0.98] transition ${s.server_name===currentServer.server_name ? 'bg-blue-500 text-white' : 'text-white/80 bg-white/5 sm:bg-transparent active:bg-white/15'}`}>{s.server_name}</button>
-                        ))}
-                        {allServers.length===0 && <span className="text-xs text-white/40 px-3">Không có server khác</span>}
+                        <div className="flex items-center justify-between mb-2">
+                          <p className="text-[11px] font-bold text-white/50 uppercase">Âm thanh & Phụ đề</p>
+                          <button onClick={() => setShowServerMenu(false)} className="sm:hidden w-8 h-8 rounded-full bg-white/10 flex items-center justify-center" aria-label="Đóng"><ChevronDown className="w-4 h-4 text-white" /></button>
+                        </div>
+
+                        {isFilm4k && audioTracks.length > 0 && (
+                          <div className="mb-3">
+                            <p className="text-[10px] font-bold text-blue-400 uppercase mb-1.5">Âm thanh / Ngôn ngữ</p>
+                            <div className="flex flex-col gap-1">
+                              {audioTracks.map(track => (
+                                <button
+                                  key={track.id}
+                                  onClick={() => {
+                                    if (hlsRef.current) {
+                                      hlsRef.current.audioTrack = track.id;
+                                      setCurrentAudioTrack(track.id);
+                                    }
+                                    setShowServerMenu(false);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition ${currentAudioTrack === track.id ? 'bg-blue-500 text-white' : 'text-white/80 bg-white/5 hover:bg-white/10'}`}
+                                >
+                                  {track.name || `Audio ${track.id + 1}`} {track.lang ? `(${track.lang})` : ''}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {isFilm4k && subtitleTracks.length > 0 && (
+                          <div className="mb-3">
+                            <p className="text-[10px] font-bold text-blue-400 uppercase mb-1.5">Phụ đề</p>
+                            <div className="flex flex-col gap-1">
+                              <button
+                                onClick={() => {
+                                  if (hlsRef.current) {
+                                    hlsRef.current.subtitleTrack = -1;
+                                    setCurrentSubtitleTrack(-1);
+                                  }
+                                  setShowServerMenu(false);
+                                }}
+                                className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition ${currentSubtitleTrack === -1 ? 'bg-blue-500 text-white' : 'text-white/80 bg-white/5 hover:bg-white/10'}`}
+                              >
+                                Tắt phụ đề (Off)
+                              </button>
+                              {subtitleTracks.map(track => (
+                                <button
+                                  key={track.id}
+                                  onClick={() => {
+                                    if (hlsRef.current) {
+                                      hlsRef.current.subtitleTrack = track.id;
+                                      setCurrentSubtitleTrack(track.id);
+                                    }
+                                    setShowServerMenu(false);
+                                  }}
+                                  className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition ${currentSubtitleTrack === track.id ? 'bg-blue-500 text-white' : 'text-white/80 bg-white/5 hover:bg-white/10'}`}
+                                >
+                                  {track.name || `Sub ${track.id + 1}`} {track.lang ? `(${track.lang})` : ''}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className={isFilm4k && (audioTracks.length > 0 || subtitleTracks.length > 0) ? "pt-2 border-t border-white/10" : ""}>
+                          <p className="text-[10px] font-bold text-white/50 uppercase mb-1.5">Server phát</p>
+                          {allServers.map(s => (
+                            <button key={s.server_name} onClick={() => { const ep = s.server_data.find(e => e.slug === currentEpisode.slug) || s.server_data[0]; if (ep) onSelectEpisode(ep, s, videoRef.current?.currentTime); setShowServerMenu(false); }} className={`w-full text-left px-3 py-2.5 sm:py-2 rounded-xl sm:rounded-lg text-xs font-medium mb-1 transition ${s.server_name===currentServer.server_name ? 'bg-blue-500 text-white' : 'text-white/80 bg-white/5 hover:bg-white/10'}`}>{s.server_name}</button>
+                          ))}
+                          {allServers.length===0 && <span className="text-xs text-white/40 px-3">Không có server khác</span>}
+                        </div>
                       </div>
                     </>
                   )}
@@ -1848,6 +1954,8 @@ export const GauPlayer: React.FC<GauPlayerProps> = memo(({
                           ))}
                         </div>
                       </div>
+
+
                       </div>
                     </>
                   )}
